@@ -18,30 +18,30 @@ branch=main
 git fetch upstream --prune --tags
 git fetch origin --prune
 
-if ! git rev-parse --verify --quiet "refs/remotes/upstream/$branch" >/dev/null; then
-  echo "没有 upstream/$branch，先加 remote：git remote add upstream git@github.com:ccch1mneyyy/dsh-Go.git" >&2
+if ! git rev-parse --verify --quiet "refs/remotes/upstream/${branch}" >/dev/null; then
+  echo "没有 upstream/${branch}，先加 remote：git remote add upstream git@github.com:ccch1mneyyy/dsh-Go.git" >&2
   exit 1
 fi
 
-echo "== 官方 $branch 上我们还没有的提交 =="
-git --no-pager log --oneline --no-decorate "HEAD..upstream/$branch" | head -30
-behind=$(git rev-list --count "HEAD..upstream/$branch")
-ahead=$(git rev-list --count "upstream/$branch..HEAD")
+echo "== 官方 ${branch} 上我们还没有的提交 =="
+git --no-pager log --oneline --no-decorate "HEAD..upstream/${branch}" | head -30
+behind=$(git rev-list --count "HEAD..upstream/${branch}")
+ahead=$(git rev-list --count "upstream/${branch}..HEAD")
 echo
-echo "落后官方 $behind 个提交，本地独有 $ahead 个提交。"
+echo "落后官方 ${behind} 个提交，本地独有 ${ahead} 个提交。"
 
-if [ "$behind" -eq 0 ]; then
+if [ "${behind}" -eq 0 ]; then
   echo "已经是最新的。"
   exit 0
 fi
 
 echo
 echo "== 合进来会改动的文件 =="
-git --no-pager diff --stat "HEAD...upstream/$branch" | tail -20
+git --no-pager diff --stat "HEAD...upstream/${branch}" | tail -20
 
-if [ "$assume_yes" -eq 0 ]; then
-  read -r -p "现在合并 upstream/$branch 到 $branch？[y/N] " answer
-  case "$answer" in
+if [ "${assume_yes}" -eq 0 ]; then
+  read -r -p "现在合并 upstream/${branch} 到 ${branch}？[y/N] " answer
+  case "${answer}" in
     y | Y) ;;
     *) echo "没动。" && exit 0 ;;
   esac
@@ -53,19 +53,19 @@ if [ -n "$(git status --porcelain)" ]; then
   exit 1
 fi
 
-git switch "$branch"
-git merge --no-edit "upstream/$branch"
+git switch "${branch}"
+git merge --no-edit "upstream/${branch}"
 
 echo
 echo "== 合并完成，跑一遍我们改过的那部分测试 =="
 echo "  cd app && flutter test test/usage"
 echo
-if [ "$assume_yes" -eq 1 ]; then
-  git push origin "$branch"
+if [ "${assume_yes}" -eq 1 ]; then
+  git push origin "${branch}"
 else
-  read -r -p "推到 origin/$branch？[y/N] " answer
-  case "$answer" in
-    y | Y) git push origin "$branch" ;;
-    *) echo "没推。等你自己 git push origin $branch。" ;;
+  read -r -p "推到 origin/${branch}？[y/N] " answer
+  case "${answer}" in
+    y | Y) git push origin "${branch}" ;;
+    *) echo "没推。等你自己 git push origin ${branch}。" ;;
   esac
 fi
