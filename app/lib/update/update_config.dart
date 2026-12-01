@@ -14,10 +14,12 @@
 ///   asks another manifest in place of the copy's (empty string = none);
 /// - `--dart-define=DSH_UPDATE_MIRRORS=https://a.example/,https://b.example/`
 ///   replaces the public GitHub accelerator list (empty string = none);
-/// - `--dart-define=DSH_UPDATE_FEED_ONLY=1` asks nothing but [feed]: no copy of
-///   the release files, no GitHub manifest, no GitHub API. A fork that
-///   publishes its own builds uses this so it never offers an upstream APK it
-///   cannot install (a different signing key).
+/// - `--dart-define=DSH_UPDATE_FEED_ONLY=1` asks nothing but [feed] for
+///   metadata: no copy of the release files, no GitHub manifest, no GitHub API,
+///   no accelerator manifest. A fork that publishes its own builds uses this so
+///   it never offers an upstream APK it cannot install (a different signing
+///   key). Accelerators stay in the download list, where they only ever rewrite
+///   the fork's own asset URLs.
 library;
 
 /// GitHub repository the releases live in.
@@ -177,10 +179,8 @@ UpdateSources buildUpdateSources({
 }) {
   final origin = mirror.trim().replaceFirst(RegExp(r'/+$'), '');
   final own = feedOnly || origin.isEmpty ? null : UpdateMirror.selfHosted(origin);
-  // A fork with its own feed has nothing to gain from the accelerators: they
-  // serve upstream's manifest, and upstream's APK is signed with another key.
   final public = accelerators == null
-      ? (feedOnly ? const <UpdateMirror>[] : publicMirrors)
+      ? publicMirrors
       : [
           for (final (i, prefix) in accelerators.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).indexed)
             UpdateMirror(id: 'custom$i', label: Uri.tryParse(prefix)?.host ?? prefix, prefix: prefix),
@@ -191,6 +191,7 @@ UpdateSources buildUpdateSources({
     feed: feedUrl.isEmpty ? null : Uri.tryParse(feedUrl),
     useGithubApi: !feedOnly,
     githubManifest: !feedOnly,
+    feedOnly: feedOnly,
     mirrors: [?own, UpdateMirror.github, ...public],
   );
 }
@@ -242,6 +243,7 @@ class UpdateSources {
     this.feed,
     this.useGithubApi = true,
     this.githubManifest = true,
+    this.feedOnly = false,
     this.mirrors = const [UpdateMirror.github],
   });
 
@@ -253,9 +255,18 @@ class UpdateSources {
   /// asking. False for a fork with its own [feed]: upstream's manifest
   /// describes APKs signed with another key.
   final bool githubManifest;
+
+  /// Ask [feed] and nothing else for metadata. Downloads still go through
+  /// [mirrors], so an accelerated copy of the fork's own files keeps working.
+  final bool feedOnly;
   final List<UpdateMirror> mirrors;
 
   List<UpdateEndpoint> metadataEndpoints({String? preferred}) {
+    if (feedOnly) {
+      if (feed case final feed?) {
+        return [UpdateEndpoint(id: 'feed', kind: EndpointKind.manifest, url: feed, mirrorId: null)];
+      }
+    }
     final manifests = [
       if (feed case final feed?) UpdateEndpoint(id: 'feed', kind: EndpointKind.manifest, url: feed, mirrorId: null),
       for (final mirror in mirrors)

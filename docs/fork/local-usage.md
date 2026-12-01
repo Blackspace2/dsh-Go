@@ -124,3 +124,24 @@ node tooling/local-usage-server.mjs        # 3. 开着它（收集器 + 更新�
 3. **versionCode 只增不减**：`tooling/build_number.py` 用构建分钟，天然递增；不要手写更小的 `-n`。
 
 不在家（连不上这台 Mac）时：清单取不到 → 什么都不提示，也不会有任何流量发往官方更新源。
+
+### 放到 GitHub Releases（本地不占空间）
+
+APK 220MB 上下，攒几版就是 1GB。改成放自己 fork 的 release，手机直接去 GitHub 拉，本机只留构建产物：
+
+```bash
+# 1. 打包时就钉住 GitHub 上的清单地址（一次钉死，之后每版都一样）
+DSH_UPDATE_FEED=https://github.com/Blackspace2/dsh-Go/releases/latest/download/update.json \
+  bash tooling/build-local.sh --no-companion
+
+# 2. 签名 + 建 release + 上传 APK 和 update.json，然后删掉本地那两份
+bash tooling/publish-update.sh --github --clean --notes "改了什么"
+```
+
+`--github` 会调 `gh release create`（需要一次 `gh auth login`）；`--latest` 保证 `releases/latest/download/...` 永远指向最新一版，清单里的 APK 用相对名，正好解析成同目录的资产。`--clean` 把 `data/update/` 里的 APK 和清单删掉——空间只在 GitHub 上。
+
+下载不走 GitHub 直连：`DSH_UPDATE_FEED_ONLY` 只砍掉了加速器的**清单**，`ghfast.top` / `gh-proxy.com` 仍会改写 github.com 的下载 URL（`UpdateSources.downloadUrls`），所以手机在家在外都能拉。
+
+代价：fork 是 public，release 里的 APK 谁都能下（源码本来就公开，里面没有你的会话数据）。想收回去就在网页或 `gh release delete <tag> --cleanup-tag` 删掉那一版。
+
+旧版本攒多了可以批量清：`gh release list` 看，`gh release delete <tag> --cleanup-tag` 删。

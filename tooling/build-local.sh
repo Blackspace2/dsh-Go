@@ -21,9 +21,16 @@ cd "$(dirname "$0")/.."
 origin="${DSH_LOCAL_ORIGIN:-http://192.168.10.153:8787}"
 origin="${origin%/}"
 
+# Where the update manifest lives. Default: this Mac (data/update/, served by
+# tooling/local-usage-server.mjs). Put it on GitHub releases instead with
+#   DSH_UPDATE_FEED=https://github.com/<you>/dsh-Go/releases/latest/download/update.json \
+#     bash tooling/build-local.sh
+feed="${DSH_UPDATE_FEED:-$origin/update/update.json}"
+feed="${feed%/}"
+
 # build-apk.sh takes `flutter build apk` flags only after `--`, so our defines
 # go last; anything before them is a build-apk.sh option (-f, --debug, …).
 exec bash tooling/build-apk.sh "$@" -- \
   "--dart-define=DSH_USAGE_ORIGIN=$origin" \
-  "--dart-define=DSH_UPDATE_FEED=$origin/update/update.json" \
+  "--dart-define=DSH_UPDATE_FEED=$feed" \
   "--dart-define=DSH_UPDATE_FEED_ONLY=1"

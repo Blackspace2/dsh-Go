@@ -240,16 +240,21 @@ void main() {
       expect(endpoints.single.kind, EndpointKind.manifest);
     });
 
-    test('still reaches a GitHub asset when the manifest points at one', () {
+    test('downloads still go through the accelerators', () {
       final urls = sources.downloadUrls([Uri.parse(_githubApk)]);
-      expect(urls.map((u) => u.url.toString()), [_githubApk]);
+      expect(urls.map((u) => u.url.toString()), [
+        _githubApk,
+        'https://ghfast.top/$_githubApk',
+        'https://gh-proxy.com/$_githubApk',
+      ]);
       expect(urls.every((u) => u.headers.isEmpty), isTrue);
     });
 
     test('nothing on dl.dshtui.com, and no upstream manifest through an accelerator', () {
-      expect(sources.mirrors.map((m) => m.id), ['github']);
+      expect(sources.mirrors.map((m) => m.id), ['github', 'ghfast', 'gh-proxy']);
       expect([for (final e in sources.metadataEndpoints()) e.url.host], isNot(contains('dl.dshtui.com')));
       expect(sources.metadataEndpoints().map((e) => e.id), ['feed']);
+      expect(sources.metadataEndpoints().single.url.toString(), feed);
     });
   });
 }

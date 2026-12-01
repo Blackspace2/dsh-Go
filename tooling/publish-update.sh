@@ -4,13 +4,18 @@
 #   bash tooling/publish-update.sh                     # sign + publish what flutter just built
 #   bash tooling/publish-update.sh --notes "改了什么"    # with release notes shown in the app
 #   bash tooling/publish-update.sh --apk /path/to.apk  # another file
+#   bash tooling/publish-update.sh --github            # put it on GitHub releases instead
+#   bash tooling/publish-update.sh --github --clean    # …and keep nothing on this Mac
 #
 # What it does:
 #   1. zipaligns and signs the APK with ~/.android/debug.keystore (the key every
 #      build here uses, so a new build installs over the old one and keeps data);
 #   2. copies it to data/update/dsh-go-<version>-arm64.apk;
 #   3. writes data/update/update.json — the manifest the app asks for;
-#   4. prints what to do on the phone.
+#   4. with --github: creates a release on the fork and uploads both files, so
+#      the phone downloads from GitHub and this Mac stores nothing (--clean
+#      removes the local copies afterwards);
+#   5. prints what to do on the phone.
 #
 # tooling/local-usage-server.mjs serves data/update/ at /update/. The app has to
 # have been built with:
@@ -25,6 +30,10 @@ apk=""
 notes=""
 flavor=arm64
 version_override=""
+github=""
+clean=""
+tag_override=""
+repo_override=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -32,7 +41,11 @@ while [ $# -gt 0 ]; do
     --notes) notes="${2:?--notes needs text}"; shift 2 ;;
     --flavor) flavor="${2:?--flavor needs arm64 or x64}"; shift 2 ;;
     --version) version_override="${2:?--version needs e.g. 1.6.1}"; shift 2 ;;
-    -h | --help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --github) github=1; shift ;;
+    --clean) clean=1; shift ;;
+    --tag) tag_override="${2:?--tag needs a tag, e.g. v1.6.1}"; shift 2 ;;
+    --repo) repo_override="${2:?--repo needs owner/name}"; shift 2 ;;
+    -h | --help) awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -118,6 +131,48 @@ path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encod
 print(f'== wrote {path} ({int(size)} bytes, sha256 {sha[:16]}…)')
 PY
 
+if [ -n "$github" ]; then
+  command -v gh > /dev/null || { echo "no gh on PATH; brew install gh" >&2; exit 1; }
+  gh auth status > /dev/null 2>&1 || { echo "gh is not logged in; run: gh auth login" >&2; exit 1; }
+
+  slug="${repo_override:-$(gh repo view --json nameWithOwner -q .nameWithOwner)}"
+  tag="${tag_override:-v${version_name}-${version_code}}"
+
+  notes_file="$work/notes.md"
+  printf '%s\n' "${notes:-dsh-go ${version_name}（build ${version_code}）}" > "$notes_file"
+
+  echo
+  echo "== uploading to github.com/$slug ($tag) =="
+  gh release create "$tag" \
+    --repo "$slug" \
+    --title "dsh-go ${version_name} (${version_code})" \
+    --notes-file "$notes_file" \
+    --latest \
+    "data/update/$asset" \
+    "data/update/update.json"
+
+  feed="https://github.com/$slug/releases/latest/download/update.json"
+  code=$(curl -sL -o /dev/null -w '%{http_code}' "$feed")
+  echo "   $feed -> $code"
+  [ "$code" = "200" ] || { echo "   the manifest is not reachable yet; check the release" >&2; exit 1; }
+
+  if [ -n "$clean" ]; then
+    rm -f "data/update/$asset" "data/update/update.json"
+    echo "   removed the local copies (--clean)"
+  fi
+
+  echo
+  echo "== published to GitHub =="
+  echo "   https://github.com/$slug/releases/tag/$tag"
+  echo
+  echo "The app has to be built against that feed:"
+  echo "   DSH_UPDATE_FEED=$feed bash tooling/build-local.sh"
+  echo
+  echo "On the phone: 设置 → 关于 → 检查更新  →  立即更新."
+  echo "Away from home it works too, and downloads go through the accelerators."
+  exit 0
+fi
+
 echo
 echo "== published =="
 echo "   data/update/$asset"
@@ -130,3 +185,5 @@ echo "On the phone, with the app built against this feed"
 echo "(DSH_UPDATE_FEED=http://192.168.10.153:8787/update/update.json):"
 echo "   设置 → 关于 → 检查更新  →  立即更新  →  Android 装一次"
 echo "Data stays: same package, same signing key, higher versionCode."
+echo
+echo "Or keep it on GitHub instead: bash tooling/publish-update.sh --github --clean"
