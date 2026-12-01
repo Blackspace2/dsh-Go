@@ -31,11 +31,11 @@ export 'usage_ledger.dart' show UsageCount;
 export 'usage_v4_ledger.dart' show UsageTokenSource, UsageOperation, UsageOutcome;
 
 class UsageStatsState {
-  const UsageStatsState({this.loaded = false, this.enabled = true, this.noticed = false, this.v4Noticed = false});
+  const UsageStatsState({this.loaded = false, this.enabled = false, this.noticed = false, this.v4Noticed = false});
 
   final bool loaded;
 
-  /// The switch. On unless the person turned it off.
+  /// The switch. Off unless the person turns it on.
   final bool enabled;
 
   /// The person has seen the switch and what it says.
@@ -44,8 +44,7 @@ class UsageStatsState {
   /// The person has seen the Android v4 notice (the upgrade toast).
   final bool v4Noticed;
 
-  /// The full statistics: switched on. Android daily activity is counted
-  /// either way (see [UsageStatsController.observesDaily]).
+  /// The statistics: switched on. Nothing is counted or kept while it is off.
   bool get collecting => loaded && enabled;
 
   UsageStatsState copyWith({bool? loaded, bool? enabled, bool? noticed, bool? v4Noticed}) => UsageStatsState(
@@ -62,10 +61,26 @@ final usageHttpProvider = Provider<UsageHttp>((ref) => const IoUsageHttp());
 final usageEndpointProvider = Provider<Uri>((ref) => usageEndpoint);
 final usageV4EndpointProvider = Provider<Uri?>((ref) => usageV4Endpoint);
 final usageDeviceProvider = Provider<Future<UsageDevice> Function()>((ref) => const UsageDeviceChannel().read);
+/// Whether the collector that keeps the reports answers right now. False
+/// means the person's machine is off or on another network: nothing is sent,
+/// and nothing is kept for later either.
+final usageReachableProvider = Provider<Future<bool> Function(Uri)>((ref) => probeUsageHost);
 final usageLanguageProvider = Provider<String Function()>(
   (ref) =>
       () => AppLocale.current.languageCode,
 );
+
+/// Whether the app is in front right now; null when nothing has said (a test
+/// without a binding).
+final usageLifecycleProvider = Provider<AppLifecycleState? Function()>((ref) {
+  return () {
+    try {
+      return WidgetsBinding.instance.lifecycleState;
+    } catch (_) {
+      return null;
+    }
+  };
+});
 
 /// Calls back each time the app comes to the front; returns how to stop.
 final usageResumesProvider = Provider<VoidCallback Function(VoidCallback onResume)>(
@@ -116,6 +131,10 @@ class UsageStatsController extends Notifier<UsageStatsState> {
   /// The local day the share host said it collects nothing (404).
   String? _closedDay;
   UsageDevice? _device;
+  /// The collector answered `/health` the last time it was asked. Until it
+  /// does, nothing is counted: no stats live only on the phone.
+  var _hostUp = false;
+  DateTime? _probedAt;
   late Future<void> _loaded;
   Future<void> _writes = Future.value();
   Future<void>? _sending;
@@ -126,9 +145,9 @@ class UsageStatsController extends Notifier<UsageStatsState> {
   DateTime _now() => ref.read(usageClockProvider)();
   bool get _v4Platform => ref.read(operatingSystemProvider) == 'android';
 
-  /// Android's daily activity: counted for every install, whatever the switch
-  /// says. With the switch off only the foreground flags go out.
-  bool get observesDaily => UsageBuild.active && _v4Platform;
+  /// Android's daily activity, and with it the switch: nothing is counted
+  /// while it is off.
+  bool get observesDaily => UsageBuild.active && _v4Platform && state.collecting;
 
   /// Model usage and operation results: the full statistics are on.
   bool get observesChatLogUsage => observesDaily && state.collecting;
@@ -144,14 +163,15 @@ class UsageStatsController extends Notifier<UsageStatsState> {
     try {
       final prefs = await SharedPreferences.getInstance();
       if (!ref.mounted) return;
-      final enabled = prefs.getBool(enabledKey) ?? true;
+      final enabled = prefs.getBool(enabledKey) ?? false;
       DateTime? time(String key) => switch (prefs.getInt(key)) {
         final int ms => DateTime.fromMillisecondsSinceEpoch(ms),
         null => null,
       };
-      // The v4 daily activity survives the switch: only its other rows are off.
-      _v4 = UsageV4Ledger.decode(prefs.getString(v4LedgerKey));
-      _v4Saved = _v4.encode();
+      // Switched off, nothing was kept: start empty (and let the next save
+      // drop whatever an older build left behind).
+      _v4 = enabled ? UsageV4Ledger.decode(prefs.getString(v4LedgerKey)) : UsageV4Ledger();
+      _v4Saved = enabled ? _v4.encode() : null;
       if (enabled) {
         _ledger = UsageLedger.decode(prefs.getString(daysKey));
         _iid = prefs.getString(iidKey);
@@ -159,6 +179,9 @@ class UsageStatsController extends Notifier<UsageStatsState> {
         _failedAt = time(failedAtKey);
         _closedDay = prefs.getString(closedDayKey);
         _saved = (_ledger.encode(), _iid, _iidSince, _failedAt, _closedDay);
+        unawaited(_probeHost());
+      } else {
+        unawaited(_write((prefs) => prefs.remove(v4LedgerKey)));
       }
       state = UsageStatsState(
         loaded: true,
@@ -335,7 +358,7 @@ class UsageStatsController extends Notifier<UsageStatsState> {
   void tokenUsage(UsageTokenSource source, Map<String, Object?>? rawUsage, {bool partial = false}) {
     if (!observesChatLogUsage) return;
     final now = _now();
-    if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) _v4.foreground(now);
+    if (ref.read(usageLifecycleProvider)() == AppLifecycleState.resumed) _v4.foreground(now);
     _v4.token(now, source, rawUsage, partial: partial);
     unawaited(_saveV4());
   }
@@ -357,7 +380,7 @@ class UsageStatsController extends Notifier<UsageStatsState> {
   void plugins(int installed) => _record((ledger, now) => ledger.plugins(installed, now));
 
   void _record(void Function(UsageLedger ledger, DateTime now) change) {
-    if (!UsageBuild.active) return;
+    if (!UsageBuild.active || !_hostUp) return;
     // The day it happened, even if the ledger is still being read.
     final at = _now();
     unawaited(
@@ -384,15 +407,14 @@ class UsageStatsController extends Notifier<UsageStatsState> {
     unawaited(foreground());
   }
 
-  /// 发送匿名使用统计. Off drops the full statistics and their local data at
-  /// once; Android's daily activity keeps going, carrying just the foreground
-  /// flags (see [observesDaily]).
+  /// 发送匿名使用统计. Off drops everything collected and stops counting; the
+  /// collector on the person's machine is not asked again until it is on.
   Future<void> setEnabled(bool enabled) async {
     await _loaded;
     if (!ref.mounted) return;
     final local = !enabled && _v4Platform && UsageBuild.active ? ref.read(localConnectionProvider).value?.client : null;
+    if (!enabled) _hostUp = false;
     state = state.copyWith(enabled: enabled, noticed: true);
-    String? daily;
     if (!enabled) {
       _ledger = UsageLedger();
       _iid = null;
@@ -401,9 +423,8 @@ class UsageStatsController extends Notifier<UsageStatsState> {
       _closedDay = null;
       _device = null;
       _saved = null;
-      _v4 = _v4.onlyDaily();
-      daily = _v4.encode();
-      _v4Saved = daily;
+      _v4 = UsageV4Ledger();
+      _v4Saved = null;
       _v4Failed = null;
       _v4ClosedDay = null;
       if (local != null) unawaited(_syncEngineUsage(local, false));
@@ -415,7 +436,7 @@ class UsageStatsController extends Notifier<UsageStatsState> {
         for (final key in [daysKey, iidKey, iidSinceKey, failedAtKey, closedDayKey]) {
           await prefs.remove(key);
         }
-        if (daily != null) await prefs.setString(v4LedgerKey, daily);
+        await prefs.remove(v4LedgerKey);
       }
     });
     if (enabled) unawaited(foreground());
@@ -428,24 +449,48 @@ class UsageStatsController extends Notifier<UsageStatsState> {
     await _loaded;
     if (!ref.mounted) return;
     final full = state.collecting;
-    if (full) {
-      _ledger.touch(_now());
-      _save();
-    }
-    if (!observesDaily) {
-      if (full) await send();
-      return;
-    }
-    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    // Off, or the collector cannot be reached from this network: nothing is
+    // counted and nothing is kept.
+    if (!full) return;
+    if (!await _probeHost()) return;
+    if (!ref.mounted) return;
+    _ledger.touch(_now());
+    // The engine's mode as it is now: the launch that brought the app this far
+    // may have happened before the collector answered.
+    if (_engineMode(ref.read(localRuntimeProvider)) case final mode?) _ledger.engine(mode, _now());
+    _save();
+    final lifecycle = ref.read(usageLifecycleProvider)();
     if (lifecycle == null || lifecycle == AppLifecycleState.resumed) _v4.foreground(_now());
-    if (full) {
-      final client = ref.read(localConnectionProvider).value?.client;
-      if (client != null) await _syncEngineUsage(client, true);
-      if (!ref.mounted) return;
-      unawaited(_readExits());
-    }
+    final client = ref.read(localConnectionProvider).value?.client;
+    if (client != null) await _syncEngineUsage(client, true);
+    if (!ref.mounted) return;
+    unawaited(_readExits());
     unawaited(_saveV4());
-    await Future.wait([if (full) send(), _v4Sending ??= _sendV4().whenComplete(() => _v4Sending = null)]);
+    await Future.wait([send(), _v4Sending ??= _sendV4().whenComplete(() => _v4Sending = null)]);
+  }
+
+  /// Asks the local collector whether it is there. A `false` answer also drops
+  /// what is still held here, so a phone that leaves the network keeps nothing.
+  Future<bool> _probeHost() async {
+    final at = _now();
+    // One answer covers the sends that follow a foreground.
+    if (_hostUp && _probedAt != null && at.difference(_probedAt!) < const Duration(seconds: 30)) return true;
+    final up = await ref.read(usageReachableProvider)(ref.read(usageEndpointProvider));
+    if (!ref.mounted) return up;
+    _hostUp = up;
+    _probedAt = at;
+    if (up) return true;
+    _ledger = UsageLedger();
+    _v4 = UsageV4Ledger();
+    _v4Saved = null;
+    _saved = null;
+    _failedAt = null;
+    _v4Failed = null;
+    await _write((prefs) async {
+      await prefs.remove(daysKey);
+      await prefs.remove(v4LedgerKey);
+    });
+    return false;
   }
 
   Future<void> _readExits() async {
@@ -492,6 +537,9 @@ class UsageStatsController extends Notifier<UsageStatsState> {
   }
 
   Future<void> _sendV4() async {
+    if (!UsageBuild.active || !observesDaily) return;
+    if (!await _probeHost()) return;
+    if (!ref.mounted) return;
     final ledger = _v4;
     bool live() => ref.mounted && identical(ledger, _v4) && observesDaily;
     final now = _now();
@@ -544,6 +592,10 @@ class UsageStatsController extends Notifier<UsageStatsState> {
   Future<void> send() => _sending ??= _send().whenComplete(() => _sending = null);
 
   Future<void> _send() async {
+    // Off: the person's collector is not even asked.
+    if (!UsageBuild.active || !state.collecting) return;
+    if (!await _probeHost()) return;
+    if (!ref.mounted) return;
     // A run belongs to the ledger it started with: turning off replaces it,
     // so off and on again while a request waits leaves the run nothing to do.
     final ledger = _ledger;

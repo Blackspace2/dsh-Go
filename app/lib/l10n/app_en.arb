@@ -8167,7 +8167,7 @@
   "usageV4Notice": "Anonymous stats summarize feature results, model usage and abnormal exits. No chats.",
   "usageUpgradeLearn": "Learn more",
   "usageUpgradeOff": "Turn off",
-  "usageStatsAndroidFooter": "Anonymous stats report how some features are used (no chats, files, or account info). When turned off, Android only collects daily activity data.",
+  "usageStatsAndroidFooter": "Anonymous stats report how some features are used (no chats, files, or account info). Off by default; when on they go only to the collector on your own machine, and nothing is counted while it cannot be reached.",
   "viewArtifactSaved": "Saved to {value}",
   "viewDownloadFolder": "Downloads/",
   "viewArtifactNoPreview": "Can’t preview",

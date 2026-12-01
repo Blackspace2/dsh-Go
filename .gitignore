@@ -46,3 +46,7 @@ site/build/
 runtime/ohos/process/build/
 # NodeMobile, the runtime archive and addon sources: tooling/ios/prepare-engine.sh
 app/ios/Engine/
+
+# Local usage collector data (this fork sends stats here, never to the project)
+data/
+.DS_Store

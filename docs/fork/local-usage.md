@@ -1,0 +1,64 @@
+# 本 fork 的改动：使用统计只发到本机，且默认关闭
+
+上游会把匿名使用统计发到 `https://go.dshtui.com/api/usage/v1`（v4 同源）。
+这个 fork 改成发到本机的一个收集器，默认不收集；手机连不上这台机器时，什么都不统计、也不留在手机上。
+
+## 端点
+
+| 位置 | 说明 |
+| --- | --- |
+| `app/lib/usage/usage_net.dart` | `_localUsageOrigin` 默认 `http://192.168.10.153:8787`，`--dart-define=DSH_USAGE_ORIGIN=http://HOST:PORT` 改地址；`--dart-define=DSH_USAGE_ENDPOINT=...` 直接换整个端点（支持任意 HTTPS，或局域网的明文 HTTP） |
+| `app/android/app/src/main/res/xml/network_security_config.xml` | 明文 HTTP 只放行 `127.0.0.1`、`localhost`、收集器的地址；换地址要同时改这一行，否则 Android 会拒绝明文请求 |
+
+## 收集器
+
+```bash
+node tooling/local-usage-server.mjs          # 0.0.0.0:8787，数据写到 data/
+HOST=0.0.0.0 PORT=8787 DATA_DIR=./data node tooling/local-usage-server.mjs
+```
+
+- `GET /health`：唯一被 app 当作“可达”的信号。停掉这个进程，app 就停止统计。
+- `POST /api/usage/v1`、`POST /api/usage/v4`：每次一条 JSON 行追加到 `data/usage-v1.jsonl`、`data/usage-v4.jsonl`，回 `204`。
+- 文件是纯文本，可以直接看、`grep`、删。
+
+## 行为变化
+
+- 默认关闭：`usage_stats_enabled` 缺省为 `false`，第一次安装不会上报任何东西。
+- 关闭时什么都不统计：以前 Android 版即使关掉开关也发一条日活（v4 的 `base` 行），现在不发了。
+- 可达性：每次冷启动/回到前台先 `GET /health`；失败就把待发的日子丢掉，不缓存等在手机上。
+- 端点白名单：明文 HTTP 只接受 loopback、RFC 1918、169.254、`.local`。
+
+## 打包
+
+`bash tooling/build-apk.sh --no-companion` 会走原来的流程（需要 Linux x86_64 才能重建 runtime）。
+在 macOS 上可以先用官方 APK 回填 runtime：
+
+```bash
+bash tooling/import-runtime-from-apk.sh ~/dev/dsh-go-1.5.0-arm64.apk
+cd app && flutter build apk --release --flavor arm64 --target-platform android-arm64 \
+  --build-name 1.5.0 --build-number "$(python3 ../tooling/build_number.py)" \
+  --dart-define=DSH_APP_VERSION=1.5.0+$(python3 ../tooling/build_number.py) \
+  --dart-define=DSH_USAGE_ORIGIN=http://192.168.10.153:8787
+```
+
+## 测试
+
+`test/usage` 已按新契约重写（旧契约的用例删掉了）：
+
+```bash
+cd app
+export PATH=/tmp/shim:$PATH                       # 见下：本机 SDK 27 的 tapi 问题
+export DSH_TEST_FONT_DIR=$HOME/.cache/dsh-test-fonts
+flutter test test/usage
+```
+
+- `usage_stats_test.dart`：默认关闭（不统计、不发、不存、连收集器都不探）；打开后 v1+v4 都发，关掉后一条不发；收集器不可达时不计数、不发、不留；可达时记下的那天在不可达后丢弃。
+- `usage_e2e_test.dart`：真 socket（`HttpOverrides.global = null`），一条 `/health` 探测 + 一天一条 POST，无 cookie。
+- `usage_ui_test.dart`：欢迎页与设置页的开关默认关；开关的排版/字号/语义断言保留。
+- `usage_upgrade_notice_test.dart` 和它的两张 golden 已删：那条“升级提示”只在统计打开时才会弹，改成默认关闭后就永远不会出现，用例没有意义了。
+- `goldens/en_welcome_light.png` 在本机（macOS）重新生成过，字体渲染与上游 Linux 生成的版本有 1.9% 像素差；上游 CI 若要跑 golden，需要在 Linux 上再生成一次。
+
+本机 macOS 跑测试的两个前置条件（与代码无关）：
+
+1. CLT 的 clang 21 配 SDK 27 会让 AOT/hook 编译报 `tapi error: malformed file … libSystem.B.tbd: unknown architecture arm64e.x1-macos`。用一个垫片把 `xcrun --show-sdk-path` 固定到旧 SDK 即可：`/tmp/shim/xcrun` 里对 `--show-sdk-path` 输出 `/Library/Developer/CommandLineTools/SDKs/MacOSX15.4.sdk`，其余转发给真 `xcrun`。
+2. 测试字体：`test/support/test_fonts.dart` 要 Noto Sans CJK 的 Regular/Bold/Light；用 `DSH_TEST_FONT_DIR=$(...)` 指到放好字体的目录。

@@ -49119,7 +49119,7 @@ abstract class L10n {
   /// No description provided for @usageStatsAndroidFooter.
   ///
   /// In zh, this message translates to:
-  /// **'匿名统计会上报部分功能的使用情况（不含对话、文件或账号信息）。关闭后，Android 仅收集日活数据。'**
+  /// **'匿名统计会上报部分功能的使用情况（不含对话、文件或账号信息）。默认关闭；打开后也只发到你自己机器上的收集器，那台机器访问不到时什么都不统计。'**
   String get usageStatsAndroidFooter;
 
   /// No description provided for @viewArtifactSaved.
