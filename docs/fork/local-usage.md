@@ -62,3 +62,32 @@ flutter test test/usage
 
 1. CLT 的 clang 21 配 SDK 27 会让 AOT/hook 编译报 `tapi error: malformed file … libSystem.B.tbd: unknown architecture arm64e.x1-macos`。用一个垫片把 `xcrun --show-sdk-path` 固定到旧 SDK 即可：`/tmp/shim/xcrun` 里对 `--show-sdk-path` 输出 `/Library/Developer/CommandLineTools/SDKs/MacOSX15.4.sdk`，其余转发给真 `xcrun`。
 2. 测试字体：`test/support/test_fonts.dart` 要 Noto Sans CJK 的 Regular/Bold/Light；用 `DSH_TEST_FONT_DIR=$(...)` 指到放好字体的目录。
+
+## 代码放在自己的 GitHub 上
+
+这个 fork 的 `origin` 是你自己的仓库（`git@github.com:Blackspace2/dsh-Go.git`，GitHub 上的 fork 关系指向 `ccch1mneyyy/dsh-Go`），`upstream` 是官方。
+
+```bash
+git remote -v
+# origin    git@github.com:Blackspace2/dsh-Go.git
+# upstream  git@github.com:ccch1mneyyy/dsh-Go.git
+```
+
+`main` 上的两个提交就是本 fork 的改动（`feat(usage)…`、`test(usage)…`），之后官方发布新版本时：
+
+```bash
+bash tooling/sync-upstream.sh          # 列出官方新增 → 问你要不要合 → 合完问要不要推
+bash tooling/sync-upstream.sh --yes    # 直接合 + 推（适合 cron / 无人值守）
+```
+
+不跑脚本也行：
+
+```bash
+git fetch upstream --tags
+git log --oneline HEAD..upstream/main        # 官方新增了什么
+git merge --no-edit upstream/main            # 合进来
+cd app && flutter test test/usage            # 我们改过的部分
+git push origin main
+```
+
+冲突通常出在我们改过的那几个文件（`app/lib/usage/*`、`app/test/usage/*`、`network_security_config.xml`、`usage_{zh,en}.arb`）；上游 1.5.0→1.6.1 没碰 `app/lib/usage` 和 `app/test/usage`，所以第一次合并是干净的。
