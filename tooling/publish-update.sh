@@ -132,24 +132,74 @@ print(f'== wrote {path} ({int(size)} bytes, sha256 {sha[:16]}…)')
 PY
 
 if [ -n "$github" ]; then
+  # The REST API, not `gh release create`: gh pushes the tag with git, and
+  # GitHub then refuses that push on a repo that carries workflows unless the
+  # token has the `workflow` scope too — a scope to re-approve whenever it
+  # changes. A release created through the API makes the tag server-side, needs
+  # no extra scope, and keeps publishing unattended.
+  command -v curl > /dev/null || { echo "no curl" >&2; exit 1; }
   command -v gh > /dev/null || { echo "no gh on PATH; brew install gh" >&2; exit 1; }
-  gh auth status > /dev/null 2>&1 || { echo "gh is not logged in; run: gh auth login" >&2; exit 1; }
+  token=$(gh auth token 2>/dev/null) || { echo "gh is not logged in; run: gh auth login" >&2; exit 1; }
 
-  slug="${repo_override:-$(gh repo view --json nameWithOwner -q .nameWithOwner)}"
+  if [ -n "$repo_override" ]; then
+    slug="$repo_override"
+  else
+    origin_url=$(git config --get remote.origin.url || true)
+    slug=${origin_url#git@github.com:}
+    slug=${slug#https://github.com/}
+    slug=${slug%.git}
+  fi
+  [ -n "$slug" ] || { echo "cannot tell which repo to publish to; pass --repo owner/name" >&2; exit 1; }
+
   tag="${tag_override:-v${version_name}-${version_code}}"
-
   notes_file="$work/notes.md"
   printf '%s\n' "${notes:-dsh-go ${version_name}（build ${version_code}）}" > "$notes_file"
 
   echo
-  echo "== uploading to github.com/$slug ($tag) =="
-  gh release create "$tag" \
-    --repo "$slug" \
-    --title "dsh-go ${version_name} (${version_code})" \
-    --notes-file "$notes_file" \
-    --latest \
-    "data/update/$asset" \
-    "data/update/update.json"
+  echo "== creating release $tag on github.com/$slug =="
+  payload=$(python3 - "$tag" "$version_name" "$version_code" "$notes_file" <<'PY'
+import json, sys
+tag, name, code, notes_file = sys.argv[1:5]
+body = open(notes_file, encoding='utf-8').read()
+print(json.dumps({
+    'tag_name': tag,
+    'target_commitish': 'main',
+    'name': f'dsh-go {name} ({code})',
+    'body': body,
+    'draft': False,
+    'prerelease': False,
+    'make_latest': 'true',
+}, ensure_ascii=False))
+PY
+)
+  response=$(curl -sS -X POST "https://api.github.com/repos/$slug/releases" \
+    -H "Authorization: Bearer $token" \
+    -H "Accept: application/vnd.github+json" \
+    --data-binary "$payload")
+  upload_url=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("upload_url",""))' <<<"$response")
+  if [ -z "$upload_url" ]; then
+    echo "release creation failed:" >&2
+    python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("message"), d.get("errors"))' <<<"$response" >&2
+    exit 1
+  fi
+  upload_base=${upload_url%%\{*}
+  echo "   ok"
+
+  # The manifest's tag has to name the release it ships with, not v<version>.
+  python3 -c 'import json,sys,pathlib; p=pathlib.Path("data/update/update.json"); d=json.loads(p.read_text(encoding="utf-8")); d["tag"]=sys.argv[1]; p.write_text(json.dumps(d, ensure_ascii=False, indent=2)+"\n", encoding="utf-8")' "$tag"
+
+  for pair in "$asset:application/vnd.android.package-archive" "update.json:application/json"; do
+    file=${pair%%:*}
+    mime=${pair##*:}
+    echo "== uploading $file =="
+    code=$(curl -sS -o "$work/upload.json" -w '%{http_code}' -X POST \
+      "$upload_base?name=$file" \
+      -H "Authorization: Bearer $token" \
+      -H "Content-Type: $mime" \
+      --data-binary "@data/update/$file")
+    [ "$code" = "201" ] || { echo "   upload of $file failed ($code)" >&2; cat "$work/upload.json" >&2; exit 1; }
+    echo "   ok"
+  done
 
   feed="https://github.com/$slug/releases/latest/download/update.json"
   code=$(curl -sL -o /dev/null -w '%{http_code}' "$feed")

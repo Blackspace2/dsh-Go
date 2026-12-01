@@ -138,7 +138,7 @@ DSH_UPDATE_FEED=https://github.com/Blackspace2/dsh-Go/releases/latest/download/u
 bash tooling/publish-update.sh --github --clean --notes "改了什么"
 ```
 
-`--github` 会调 `gh release create`（需要一次 `gh auth login`）；`--latest` 保证 `releases/latest/download/...` 永远指向最新一版，清单里的 APK 用相对名，正好解析成同目录的资产。`--clean` 把 `data/update/` 里的 APK 和清单删掉——空间只在 GitHub 上。
+`--github` 直接调 GitHub 的 REST API（用 `gh auth token` 取令牌），不经过 `gh release create`：后者会用 git 推 tag，而带 workflows 的仓库要求令牌额外有 `workflow` 权限，等于每次改权限都得再授权一次。走 API 时 tag 由服务端创建，一次 `gh auth login` 之后所有发布都不再需要人工。release 用 `make_latest`，所以 `releases/latest/download/...` 永远指向最新一版，清单里的 APK 用相对名，正好解析成同目录的资产。`--clean` 把 `data/update/` 里的 APK 和清单删掉——空间只在 GitHub 上。
 
 下载不走 GitHub 直连：`DSH_UPDATE_FEED_ONLY` 只砍掉了加速器的**清单**，`ghfast.top` / `gh-proxy.com` 仍会改写 github.com 的下载 URL（`UpdateSources.downloadUrls`），所以手机在家在外都能拉。
 
