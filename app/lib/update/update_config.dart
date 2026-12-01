@@ -13,7 +13,11 @@
 /// - `--dart-define=DSH_UPDATE_FEED=https://example.com/dsh/update.json`
 ///   asks another manifest in place of the copy's (empty string = none);
 /// - `--dart-define=DSH_UPDATE_MIRRORS=https://a.example/,https://b.example/`
-///   replaces the public GitHub accelerator list (empty string = none).
+///   replaces the public GitHub accelerator list (empty string = none);
+/// - `--dart-define=DSH_UPDATE_FEED_ONLY=1` asks nothing but [feed]: no copy of
+///   the release files, no GitHub manifest, no GitHub API. A fork that
+///   publishes its own builds uses this so it never offers an upstream APK it
+///   cannot install (a different signing key).
 library;
 
 /// GitHub repository the releases live in.
@@ -146,6 +150,7 @@ const _feedDefine = String.fromEnvironment('DSH_UPDATE_FEED', defaultValue: _uns
 const _mirrorsDefine = String.fromEnvironment('DSH_UPDATE_MIRRORS', defaultValue: _unset);
 const _betaTokenDefine = String.fromEnvironment('DSH_BETA_CHANNEL_TOKEN');
 const _betaOriginDefine = String.fromEnvironment('DSH_BETA_CHANNEL_ORIGIN', defaultValue: updateMirrorOrigin);
+const _feedOnlyDefine = String.fromEnvironment('DSH_UPDATE_FEED_ONLY');
 
 /// The configuration the app ships with (see the library comment for overrides).
 UpdateSources defaultUpdateSources() => buildUpdateSources(
@@ -154,6 +159,7 @@ UpdateSources defaultUpdateSources() => buildUpdateSources(
   accelerators: _mirrorsDefine == _unset ? null : _mirrorsDefine,
   channelToken: _betaTokenDefine,
   channelOrigin: _betaOriginDefine,
+  feedOnly: _feedOnlyDefine.isNotEmpty && _feedOnlyDefine != '0',
 );
 
 /// [defaultUpdateSources] from the defines' values: [mirror] is the origin of
@@ -167,11 +173,14 @@ UpdateSources buildUpdateSources({
   String? accelerators,
   String channelToken = '',
   String channelOrigin = updateMirrorOrigin,
+  bool feedOnly = false,
 }) {
   final origin = mirror.trim().replaceFirst(RegExp(r'/+$'), '');
-  final own = origin.isEmpty ? null : UpdateMirror.selfHosted(origin);
+  final own = feedOnly || origin.isEmpty ? null : UpdateMirror.selfHosted(origin);
+  // A fork with its own feed has nothing to gain from the accelerators: they
+  // serve upstream's manifest, and upstream's APK is signed with another key.
   final public = accelerators == null
-      ? publicMirrors
+      ? (feedOnly ? const <UpdateMirror>[] : publicMirrors)
       : [
           for (final (i, prefix) in accelerators.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).indexed)
             UpdateMirror(id: 'custom$i', label: Uri.tryParse(prefix)?.host ?? prefix, prefix: prefix),
@@ -180,6 +189,8 @@ UpdateSources buildUpdateSources({
   return UpdateSources(
     channel: UpdateChannel.tryCreate(token: channelToken, origin: channelOrigin),
     feed: feedUrl.isEmpty ? null : Uri.tryParse(feedUrl),
+    useGithubApi: !feedOnly,
+    githubManifest: !feedOnly,
     mirrors: [?own, UpdateMirror.github, ...public],
   );
 }
@@ -226,19 +237,31 @@ class UpdateEndpoint {
 /// accelerators. A previously selected accelerator wins ties among accelerators.
 /// Downloads use the asset URL and its configured mirrors as before.
 class UpdateSources {
-  const UpdateSources({this.channel, this.feed, this.useGithubApi = true, this.mirrors = const [UpdateMirror.github]});
+  const UpdateSources({
+    this.channel,
+    this.feed,
+    this.useGithubApi = true,
+    this.githubManifest = true,
+    this.mirrors = const [UpdateMirror.github],
+  });
 
   final UpdateChannel? channel;
   final Uri? feed;
   final bool useGithubApi;
+
+  /// Whether GitHub's own `releases/latest/download/update.json` is worth
+  /// asking. False for a fork with its own [feed]: upstream's manifest
+  /// describes APKs signed with another key.
+  final bool githubManifest;
   final List<UpdateMirror> mirrors;
 
   List<UpdateEndpoint> metadataEndpoints({String? preferred}) {
     final manifests = [
       if (feed case final feed?) UpdateEndpoint(id: 'feed', kind: EndpointKind.manifest, url: feed, mirrorId: null),
       for (final mirror in mirrors)
-        if (mirror.rewrite(githubLatestAsset(updateManifestName)) case final url?)
-          UpdateEndpoint(id: 'manifest:${mirror.id}', kind: EndpointKind.manifest, url: url, mirrorId: mirror.id),
+        if (githubManifest || mirror.id != UpdateMirror.github.id)
+          if (mirror.rewrite(githubLatestAsset(updateManifestName)) case final url?)
+            UpdateEndpoint(id: 'manifest:${mirror.id}', kind: EndpointKind.manifest, url: url, mirrorId: mirror.id),
     ];
     return [
       if (channel case final channel?)

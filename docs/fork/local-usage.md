@@ -91,3 +91,36 @@ git push origin main
 ```
 
 冲突通常出在我们改过的那几个文件（`app/lib/usage/*`、`app/test/usage/*`、`network_security_config.xml`、`usage_{zh,en}.arb`）；上游 1.5.0→1.6.1 没碰 `app/lib/usage` 和 `app/test/usage`，所以第一次合并是干净的。
+
+## 更新：手机自己拉新包
+
+这个 fork 打出去的包不再问官方的更新源。构建时把清单地址钉在自己的机器上：
+
+```bash
+bash tooling/build-local.sh                       # 默认 http://192.168.10.153:8787
+DSH_LOCAL_ORIGIN=http://192.168.1.20:8787 bash tooling/build-local.sh   # 换了网段
+```
+
+它等于 `tooling/build-apk.sh` 加上三个 define：
+
+- `DSH_UPDATE_FEED=<origin>/update/update.json` —— 唯一被询问的清单；
+- `DSH_UPDATE_FEED_ONLY=1` —— 官方清单、GitHub API、dl.dshtui.com 副本、ghfast/gh-proxy 加速器一律不问（它们的包是官方签名，装不上，只会弹一个装不了的“有更新”）；
+- `DSH_USAGE_ORIGIN=<origin>` —— 使用统计的收件箱。
+
+发一版（签好名、写好清单、放到 `data/update/`）：
+
+```bash
+bash tooling/build-local.sh                # 1. 出新包（versionCode = 构建分钟）
+bash tooling/publish-update.sh --notes "改了什么"   # 2. 签名 + 发布
+node tooling/local-usage-server.mjs        # 3. 开着它（收集器 + 更新源，同一个端口）
+```
+
+手机上：设置 → 关于 →「检查更新」；「自动检查更新（每天一次）」默认开着，家里 Wi-Fi 下一天内会自己弹。点更新 → 下载（带 Range 断点）→ 系统装一次 → 数据和登录状态都在。
+
+三条约束，破一条就得卸载重装（数据没了）：
+
+1. **签名不变**：所有包都用 `~/.android/debug.keystore`。这个文件备份好，丢了就等于换了把钥匙。
+2. **包名不变**：`io.github.ccch1mneyyy.dsh_app`（`--side` 测试包是另一个包名，装不上替换）。
+3. **versionCode 只增不减**：`tooling/build_number.py` 用构建分钟，天然递增；不要手写更小的 `-n`。
+
+不在家（连不上这台 Mac）时：清单取不到 → 什么都不提示，也不会有任何流量发往官方更新源。

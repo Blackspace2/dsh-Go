@@ -225,4 +225,31 @@ void main() {
       expect(buildUpdateSources(accelerators: '').mirrors.map((m) => m.id), ['dshgo', 'github']);
     });
   });
+
+  group('a fork with its own feed', () {
+    const feed = 'http://192.168.10.153:8787/update/update.json';
+    final sources = buildUpdateSources(feed: feed, feedOnly: true);
+
+    test('asks that feed and nothing else', () {
+      expect(sources.feed.toString(), feed);
+      expect(sources.useGithubApi, isFalse);
+      expect(sources.githubManifest, isFalse);
+      final endpoints = sources.metadataEndpoints();
+      expect(endpoints.map((e) => e.id), ['feed']);
+      expect(endpoints.single.url.toString(), feed);
+      expect(endpoints.single.kind, EndpointKind.manifest);
+    });
+
+    test('still reaches a GitHub asset when the manifest points at one', () {
+      final urls = sources.downloadUrls([Uri.parse(_githubApk)]);
+      expect(urls.map((u) => u.url.toString()), [_githubApk]);
+      expect(urls.every((u) => u.headers.isEmpty), isTrue);
+    });
+
+    test('nothing on dl.dshtui.com, and no upstream manifest through an accelerator', () {
+      expect(sources.mirrors.map((m) => m.id), ['github']);
+      expect([for (final e in sources.metadataEndpoints()) e.url.host], isNot(contains('dl.dshtui.com')));
+      expect(sources.metadataEndpoints().map((e) => e.id), ['feed']);
+    });
+  });
 }
