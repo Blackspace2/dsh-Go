@@ -145,3 +145,11 @@ bash tooling/publish-update.sh --github --clean --notes "改了什么"
 代价：fork 是 public，release 里的 APK 谁都能下（源码本来就公开，里面没有你的会话数据）。想收回去就在网页或 `gh release delete <tag> --cleanup-tag` 删掉那一版。
 
 旧版本攒多了可以批量清：`gh release list` 看，`gh release delete <tag> --cleanup-tag` 删。
+
+### 一条命令发版
+
+```bash
+bash tooling/release.sh --notes "改了什么"
+```
+
+做的事情就是上面那些：按 GitHub 清单地址打 release 包（`--no-companion`，除非设了 `DSH_COMPANION_PACK`）→ 用 debug 钥匙签名 → 建 release 传 APK + `update.json` → 校验 `releases/latest/download/update.json` 返回 200 → 删掉 `data/update/` 里的本地副本。全程不需要再授权（`gh auth login` 一次即可），也不会在本地留 220MB 的包。
