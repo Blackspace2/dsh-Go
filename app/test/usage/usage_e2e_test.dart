@@ -1,8 +1,9 @@
 // Usage statistics against a real HTTP server on loopback (no binding in
-// this file: real sockets). What arrives is one JSON POST per past day, with
-// no cookie (not even one the server set) and exactly the contract's fields;
-// a 2xx is the end of that day, a 500 is tried again later; a server that
-// never answers is given up on.
+// this file: real sockets). The app first asks /health whether the collector
+// is there. What arrives is one JSON POST per past day, with no cookie (not
+// even one the server set) and exactly the contract's fields; a 2xx is the end
+// of that day, a 500 is tried again later; a server that never answers is
+// given up on.
 
 import 'dart:async';
 import 'dart:convert';
@@ -16,6 +17,7 @@ import 'package:dsh_app/usage/usage_ledger.dart';
 import 'package:dsh_app/usage/usage_net.dart';
 import 'package:dsh_app/usage/usage_stats.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -36,9 +38,14 @@ class _NoPhone extends PhoneChannel {
 }
 
 void main() {
+  // The app reads the lifecycle and the connection through platform channels;
+  // this file talks to real sockets, so flutter_test's fake network is off.
+  TestWidgetsFlutterBinding.ensureInitialized();
+  HttpOverrides.global = null;
   final wasActive = UsageBuild.active;
   late HttpServer server;
   late List<_Received> received;
+  late List<HttpRequest> health;
   late List<int> replies;
   late DateTime now;
   void Function()? resume;
@@ -46,10 +53,19 @@ void main() {
   setUp(() async {
     UsageBuild.active = true;
     received = [];
+    health = [];
     replies = [];
     now = DateTime(2026, 10, 28, 9);
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen((request) async {
+      // The app asks whether the collector is there before it keeps or sends
+      // anything; that answer is not a report.
+      if (request.uri.path == '/health') {
+        health.add(request);
+        request.response.statusCode = 200;
+        await request.response.close();
+        return;
+      }
       final text = await utf8.decodeStream(request);
       received.add(
         _Received(request.method, request.uri.path, request.headers, jsonDecode(text) as Map<String, Object?>),
@@ -84,6 +100,8 @@ void main() {
           () async => const UsageDevice(app: '0.9.9', build: 10301000, sdk: 34, abi: 'arm64-v8a', maker: 'vivo'),
         ),
         usageLanguageProvider.overrideWithValue(() => 'en'),
+        // No widget binding here (it would fake the network): say the app is in front.
+        usageLifecycleProvider.overrideWithValue(() => AppLifecycleState.resumed),
         usageResumesProvider.overrideWithValue((onResume) {
           resume = onResume;
           return () => resume = null;
@@ -106,7 +124,7 @@ void main() {
   }
 
   test('one POST per past day, plain JSON, no cookie, nothing extra; a 500 is tried again', () async {
-    final c = await start({UsageStatsController.noticedKey: true});
+    final c = await start({UsageStatsController.noticedKey: true, UsageStatsController.enabledKey: true});
     final usage = c.read(usageStatsProvider.notifier);
     usage
       ..count(UsageCount.turns)
@@ -187,7 +205,7 @@ void main() {
   });
 
   test('turned off, the server hears nothing', () async {
-    final c = await start({UsageStatsController.noticedKey: true});
+    final c = await start({UsageStatsController.noticedKey: true, UsageStatsController.enabledKey: true});
     final usage = c.read(usageStatsProvider.notifier);
     usage.count(UsageCount.turns);
     await settle();

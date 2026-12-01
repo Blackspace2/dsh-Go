@@ -1,5 +1,6 @@
-// Fakes for usage statistics: the network, the phone control module, the
-// phone's facts, and the overrides that put them in place.
+// Fakes for usage statistics: the network, the collector on the person's
+// machine, the phone control module, the phone's facts, and the overrides
+// that put them in place.
 
 import 'dart:async';
 import 'dart:convert';
@@ -57,6 +58,21 @@ class NoPhone extends PhoneChannel {
 
 const testDevice = UsageDevice(app: '0.9.9', build: 10301000, sdk: 34, abi: 'arm64-v8a', maker: 'vivo');
 
+/// The collector on the person's own machine, answering the probe: [up]
+/// stands for "that machine is on and on this network". Every endpoint asked
+/// is kept in [probes].
+class FakeCollector {
+  FakeCollector({this.up = true});
+
+  bool up;
+  final probes = <Uri>[];
+
+  Future<bool> probe(Uri endpoint) async {
+    probes.add(endpoint);
+    return up;
+  }
+}
+
 /// Everything usage statistics reach for, faked: [clock], [http], the
 /// phone, and the app coming to the front through [onResumes].
 List<Override> usageOverrides({
@@ -68,11 +84,13 @@ List<Override> usageOverrides({
   UsageDevice device = testDevice,
   String lang = 'zh',
   LocalRuntimeState? runtime,
+  FakeCollector? collector,
 }) => [
   usageClockProvider.overrideWithValue(clock),
   usageHttpProvider.overrideWithValue(http),
   usageDeviceProvider.overrideWithValue(() async => device),
   usageLanguageProvider.overrideWithValue(() => lang),
+  usageReachableProvider.overrideWithValue((collector ?? FakeCollector()).probe),
   usageResumesProvider.overrideWithValue((onResume) {
     onResumes(onResume);
     return () => onResumes(null);

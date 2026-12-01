@@ -1,9 +1,9 @@
-// Anonymous usage statistics end to end on the phone's side, the network
-// faked: on by default; each past day once, the day after; back 7 days at
-// most; off leaves only Android's daily-activity base row, with its other
-// counts and their local data gone; a new install id every 90 days; 3 quiet
-// tries a day; a body with exactly the contract's fields; and the counts
-// coming from where they happen.
+// Anonymous usage statistics end to end on the phone's side, the network and
+// the person's collector faked: off until the person turns it on; with it on,
+// each past day once, the day after; back 7 days at most; a collector that
+// cannot be reached means nothing is counted, sent or kept; off drops
+// everything; a new install id every 90 days; 3 quiet tries a day; a body with
+// exactly the contract's fields; and the counts coming from where they happen.
 
 import 'dart:async';
 import 'dart:convert';
@@ -23,6 +23,7 @@ import 'support.dart';
 const noticed = {UsageStatsController.noticedKey: true};
 
 late FakeUsageHttp http;
+late FakeCollector collector;
 late DateTime now;
 VoidCallback? resume;
 
@@ -34,12 +35,16 @@ Future<void> settle() async {
 
 Future<ProviderContainer> start({
   Map<String, Object> prefs = const {},
+  bool enabled = true,
   String? engine,
   PhoneChannel? phone,
   UsageDevice phoneFacts = testDevice,
   String? platform,
 }) async {
-  SharedPreferences.setMockInitialValues(prefs);
+  SharedPreferences.setMockInitialValues({
+    if (!prefs.containsKey(UsageStatsController.enabledKey)) UsageStatsController.enabledKey: enabled,
+    ...prefs,
+  });
   final container = ProviderContainer(
     overrides: [
       ...usageOverrides(
@@ -49,6 +54,7 @@ Future<ProviderContainer> start({
         engine: engine,
         phone: phone,
         device: phoneFacts,
+        collector: collector,
       ),
       if (platform != null) operatingSystemProvider.overrideWithValue(platform),
     ],
@@ -109,54 +115,86 @@ void main() {
   setUp(() {
     UsageBuild.active = true;
     http = FakeUsageHttp();
+    collector = FakeCollector();
     now = DateTime(2026, 10, 28, 9);
     resume = null;
   });
   tearDown(() => UsageBuild.active = wasActive);
 
-  test('Android daily activity is on by default; off leaves only that, on the same install id', () async {
+  test('off until the person turns it on: nothing counted, nothing sent, nothing kept', () async {
+    now = DateTime.utc(2026, 10, 28, 9);
+    final c = await start(platform: 'android', enabled: false);
+    expect(c.read(usageStatsProvider).enabled, isFalse);
+    await c.count(UsageCount.turns, 2);
+    c.usage.chatLogUsage({'inputTokens': 123}, local: false);
+    now = now.add(const Duration(days: 1));
+    await c.comeBack();
+    await c.usage.send();
+    // Not one request, and the person's machine is not even asked.
+    expect(http.requests, isEmpty);
+    expect(collector.probes, isEmpty);
+    final prefs = await stored();
+    expect(prefs[UsageStatsController.enabledKey], isFalse);
+    for (final key in [
+      UsageStatsController.daysKey,
+      UsageStatsController.iidKey,
+      UsageStatsController.iidSinceKey,
+      UsageStatsController.v4LedgerKey,
+    ]) {
+      expect(prefs.containsKey(key), isFalse, reason: key);
+    }
+  });
+
+  test('on: the counts go as v1 and Android\'s daily activity as v4', () async {
     now = DateTime.utc(2026, 10, 28, 9);
     final c = await start(platform: 'android');
     await c.count(UsageCount.turns, 2);
     c.usage.chatLogUsage({'inputTokens': 123}, local: false);
     now = now.add(const Duration(days: 1));
     await c.comeBack();
-    // The full statistics, without the switch ever having been shown.
     expect(http.urls.any((url) => url.path.endsWith('/v1')), isTrue);
     final v4 = http.requests.indexWhere((body) => body['v'] == 4);
     expect(v4, isNonNegative);
     expect(http.requests[v4]['base'], [1, 1]);
     expect(http.requests[v4]['chat_log'], isNotNull);
-    final iid =
-        (jsonDecode((await stored())[UsageStatsController.v4LedgerKey] as String) as Map<String, dynamic>)['iid'];
 
     await c.usage.setEnabled(false);
     await settle();
     final sent = http.requests.length;
     now = now.add(const Duration(days: 1));
     await c.comeBack();
-    // The daily-activity package alone: no v1, no tokens, no device model.
-    expect(http.requests, hasLength(sent + 1));
-    final daily = http.requests.last;
-    expect(daily['v'], 4);
-    expect(daily['base'], [1, 0]);
-    expect(daily.keys, isNot(contains('chat_log')));
-    expect(daily.keys, isNot(contains('extra')));
-    expect([daily['maker'], daily['model'], daily['rom']], ['', '', '']);
-    expect(
-      (jsonDecode((await stored())[UsageStatsController.v4LedgerKey] as String) as Map<String, dynamic>)['iid'],
-      iid,
-    );
+    // Off: not even the daily-activity row goes, and nothing is left to send.
+    expect(http.requests, hasLength(sent));
+    final prefs = await stored();
+    expect(prefs.containsKey(UsageStatsController.v4LedgerKey), isFalse);
+    expect(prefs.containsKey(UsageStatsController.daysKey), isFalse);
   });
 
-  test('on by default: counted and sent even before the switch was ever shown', () async {
+  test('the collector cannot be reached: nothing counted, nothing sent, nothing kept', () async {
+    collector.up = false;
     final c = await start();
-    expect(c.read(usageStatsProvider).enabled, isTrue, reason: 'on by default');
+    expect(collector.probes, isNotEmpty, reason: 'it is asked once the app is up');
     await c.count(UsageCount.turns, 3);
     now = DateTime(2026, 10, 29, 9);
     await c.comeBack();
-    expect(http.days, ['2026-10-28']);
-    expect((http.requests.single['counts']! as Map)['turns'], 3);
+    expect(http.requests, isEmpty);
+    expect(collector.probes.length, greaterThan(1), reason: 'asked again before the day would go');
+    final prefs = await stored();
+    for (final key in [UsageStatsController.daysKey, UsageStatsController.iidKey]) {
+      expect(prefs.containsKey(key), isFalse, reason: key);
+    }
+  });
+
+  test('a day counted with the collector there goes nowhere once it is gone', () async {
+    final c = await start();
+    await c.count(UsageCount.turns, 2);
+    expect((await stored()).containsKey(UsageStatsController.daysKey), isTrue);
+
+    collector.up = false;
+    now = DateTime(2026, 10, 29, 9);
+    await c.comeBack();
+    expect(http.requests, isEmpty, reason: 'nothing is sent, and nothing waits for later');
+    expect((await stored()).containsKey(UsageStatsController.daysKey), isFalse);
   });
 
   test('a past day goes out once, the day after; today waits for tomorrow', () async {
@@ -467,7 +505,10 @@ void main() {
     now = DateTime(2026, 10, 29, 9);
     await c.comeBack();
 
-    expect(http.urls.single, Uri.parse('https://go.dshtui.com/api/usage/v1'));
+    final url = http.urls.single;
+    expect(url.path, '/api/usage/v1');
+    expect(url.host, isNot(contains('dshtui')), reason: 'the person\'s own machine, not the dsh-go host');
+    expect(url.scheme, anyOf('http', 'https'));
     final body = http.requests.single;
     expect(body.keys.toSet(), usagePayloadKeys);
     final counts = body['counts']! as Map<String, Object?>;
